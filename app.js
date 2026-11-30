@@ -6040,13 +6040,22 @@ window.addEventListener('load', resetInitialScrollPositions);
         return;
       }
 
+      // The Leaflet SVG is larger than the map (renderer padding) and offset by pane
+      // transforms, so keep its own viewBox and place it at its on-screen position.
       const clone = overlaySvg.cloneNode(true);
-      const width = Math.max(1, mapCanvas.width);
-      const height = Math.max(1, mapCanvas.height);
-      clone.setAttribute('width', String(width));
-      clone.setAttribute('height', String(height));
-      clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
-      clone.setAttribute('preserveAspectRatio', 'none');
+      const mapRect = mapEl.getBoundingClientRect();
+      const svgRect = overlaySvg.getBoundingClientRect();
+      const scaleX = mapRect.width > 0 ? mapCanvas.width / mapRect.width : 1;
+      const scaleY = mapRect.height > 0 ? mapCanvas.height / mapRect.height : 1;
+      const drawX = (svgRect.left - mapRect.left) * scaleX;
+      const drawY = (svgRect.top - mapRect.top) * scaleY;
+      const drawW = Math.max(1, svgRect.width * scaleX);
+      const drawH = Math.max(1, svgRect.height * scaleY);
+      clone.setAttribute('width', String(Math.round(drawW)));
+      clone.setAttribute('height', String(Math.round(drawH)));
+      if (!clone.getAttribute('viewBox')) {
+        clone.setAttribute('viewBox', `0 0 ${svgRect.width} ${svgRect.height}`);
+      }
       clone.style.transform = 'none';
       clone.style.position = 'absolute';
       clone.style.left = '0';
@@ -6055,14 +6064,9 @@ window.addEventListener('load', resetInitialScrollPositions);
       const serialized = new XMLSerializer().serializeToString(clone);
       const image = new Image();
       image.onload = () => {
-        const overlayCanvas = document.createElement('canvas');
-        overlayCanvas.width = mapCanvas.width;
-        overlayCanvas.height = mapCanvas.height;
-        const ctx = overlayCanvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(image, 0, 0, overlayCanvas.width, overlayCanvas.height);
-          const mapCtx = mapCanvas.getContext('2d');
-          if (mapCtx) mapCtx.drawImage(overlayCanvas, 0, 0);
+        const mapCtx = mapCanvas.getContext('2d');
+        if (mapCtx) {
+          mapCtx.drawImage(image, drawX, drawY, drawW, drawH);
           mapCanvas._exportIncludesOverlay = true;
         }
         finalize(null, mapCanvas);
