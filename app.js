@@ -7273,15 +7273,20 @@ function exportSVG() {
         const sbW = Math.max(1, Math.round(sbRect.width * rawScaleX * mapScaleX));
         const sbH = Math.max(1, Math.round(sbRect.height * rawScaleY * mapScaleY));
         let sbX = Math.max(0, Math.round((((sbRect.left - mapRect.left) * rawScaleX) - cropX - extraTrimX + rasterShiftX) * mapScaleX) + alignedContentOffsetX);
-        let sbY = titleHeightPx + Math.max(0, Math.round((((sbRect.top - mapRect.top) * rawScaleY) - cropY) * mapScaleY));
+        let sbY = titleHeightPx + mapFit.y + Math.max(0, Math.round((((sbRect.top - mapRect.top) * rawScaleY) - cropY) * mapScaleY));
         sbY -= Math.max(2, Math.round(4 * uiScale));
         const sbTextRaw = scaleBarEl.querySelector('.exact-scale-label')?.textContent || "Scale 1: --";
         const sbText = String(sbTextRaw).slice(0, MAX_TEXT_LENGTH);
         const sbXMin = alignedContentOffsetX;
         const sbXMax = Math.max(sbXMin, alignedContentOffsetX + usedCanvasWidth - sbW - 2);
         sbX = Math.max(sbXMin, Math.min(sbXMax, sbX));
-        const sbYMin = titleHeightPx + 2;
-        const sbYMax = Math.max(sbYMin, (titleHeightPx + usedCanvasHeight - sbH - 2));
+        // Keep the bar inside the fitted map image, preserving its on-screen distance from the map bottom.
+        const sbBottomGapPx = Math.max(
+          4,
+          Math.round((mapRect.bottom - sbRect.bottom) * rawScaleY * mapScaleY)
+        );
+        const sbYMin = titleHeightPx + mapFit.y + 2;
+        const sbYMax = Math.max(sbYMin, titleHeightPx + mapFit.y + mapFit.height - sbH - sbBottomGapPx);
         sbY = Math.max(sbYMin, Math.min(sbYMax, sbY));
 
         const sbBg = document.createElementNS(svgNS, "rect");
