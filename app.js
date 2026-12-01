@@ -1895,7 +1895,8 @@ const SIDEBAR_WIDTH_PX = 250;
 const MAP_OVERLAP_PX = 80;
 const MAP_SIDE_VISIBLE_INSET_PX = MAP_OVERLAP_PX;
 const DISCLAIMER_LEFT_VISIBLE_INSET_PX = 50;
-const NORTH_ARROW_MARGIN_PX = 90;
+const NORTH_ARROW_TOP_MARGIN_PX = 90;
+const NORTH_ARROW_RIGHT_MARGIN_PX = 130;
 const HOME_VERTICAL_PADDING_PX = 10;
 const EDGE_HOME_VERTICAL_PADDING_EXTRA_PX = 8;
 const IMPORT_EXTENT_MAX_ZOOM = 5;
@@ -2431,8 +2432,8 @@ makeControlDraggable(northArrowControl, (el, mapEl) => {
   const visibleRight = sidebarRect && sidebarRect.left < mapRect.right && sidebarRect.right > mapRect.left
     ? Math.max(mapRect.left, sidebarRect.left)
     : mapRect.right;
-  const left = Math.max(0, visibleRight - mapRect.left - NORTH_ARROW_MARGIN_PX - el.offsetWidth);
-  return { left, top: NORTH_ARROW_MARGIN_PX };
+  const left = Math.max(0, visibleRight - mapRect.left - NORTH_ARROW_RIGHT_MARGIN_PX - el.offsetWidth);
+  return { left, top: NORTH_ARROW_TOP_MARGIN_PX };
 });
 
 // Base layer
@@ -7215,8 +7216,8 @@ function exportSVG() {
               mapFit.height
             )
           : {
-              x: Math.max(0, mapFit.width - naW - NORTH_ARROW_MARGIN_PX),
-              y: Math.min(NORTH_ARROW_MARGIN_PX, Math.max(0, mapFit.height - naH))
+              x: Math.max(0, mapFit.width - naW - NORTH_ARROW_RIGHT_MARGIN_PX),
+              y: Math.min(NORTH_ARROW_TOP_MARGIN_PX, Math.max(0, mapFit.height - naH))
             };
         const naX = mapFit.x + naPos.x;
         const naY = titleHeightPx + mapFit.y + naPos.y;
