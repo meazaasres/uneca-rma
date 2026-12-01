@@ -6040,6 +6040,14 @@ window.addEventListener('load', resetInitialScrollPositions);
         return;
       }
 
+      const overlayBaseCanvas = isEdgeBrowser()
+        ? alignMapCanvasForEdgeDisplayedState(mapCanvas, mapEl)
+        : alignMapCanvasToDisplayedTileTransform(
+            alignMapCanvasForFractionalTileZoom(alignMapCanvasForEdge(mapCanvas, mapEl)),
+            mapEl,
+            { allowTranslation: false }
+          );
+
       // The Leaflet SVG is larger than the map (renderer padding) and offset by pane
       // transforms, so keep its own viewBox and place it at its on-screen position.
       const clone = overlaySvg.cloneNode(true);
@@ -6064,12 +6072,14 @@ window.addEventListener('load', resetInitialScrollPositions);
       const serialized = new XMLSerializer().serializeToString(clone);
       const image = new Image();
       image.onload = () => {
-        const mapCtx = mapCanvas.getContext('2d');
-        if (mapCtx) {
-          mapCtx.drawImage(image, drawX, drawY, drawW, drawH);
-          mapCanvas._exportIncludesOverlay = true;
+        const mapCtx = overlayBaseCanvas.getContext('2d');
+        if (!mapCtx) {
+          finalize(null, mapCanvas);
+          return;
         }
-        finalize(null, mapCanvas);
+        mapCtx.drawImage(image, drawX, drawY, drawW, drawH);
+        overlayBaseCanvas._exportIncludesOverlay = true;
+        finalize(null, overlayBaseCanvas);
       };
       image.onerror = () => finalize(null, mapCanvas);
       image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
