@@ -5112,15 +5112,11 @@ window.addEventListener('load', resetInitialScrollPositions);
 
     function alignMapCanvasForEdgeDisplayedState(mapCanvas, mapEl) {
     if (!mapCanvas || !mapEl || !isEdgeBrowser()) return mapCanvas;
-    // Edge can need both tile-level transform and a small map-pane translation.
-    // Keep scale correction but avoid double-applying tile translation offsets.
-    const tileAligned = alignMapCanvasToDisplayedTileTransform(mapCanvas, mapEl, { allowTranslation: false });
-    const paneAligned = alignMapCanvasForEdge(tileAligned, mapEl);
-    logEdgeExportDebug("alignMapCanvasForEdgeDisplayedState", {
-      tileAlignedChanged: tileAligned !== mapCanvas,
-      paneAlignedChanged: paneAligned !== tileAligned
-    });
-    return paneAligned;
+    return alignMapCanvasToDisplayedTileTransform(
+      alignMapCanvasForFractionalTileZoom(mapCanvas),
+      mapEl,
+      { allowTranslation: false }
+    );
     }
 
     function getExportCorrectionDebug(mapCanvas, mapEl) {
@@ -6154,7 +6150,6 @@ window.addEventListener('load', resetInitialScrollPositions);
         const adjustedMapCanvas = mapCanvas._exportIncludesOverlay
           ? mapCanvas
           : isEdge
-          // Edge: combine tile transform with map-pane drift correction.
           ? alignMapCanvasForEdgeDisplayedState(mapCanvas, mapEl)
           : alignMapCanvasToDisplayedTileTransform(
               alignMapCanvasForFractionalTileZoom(alignMapCanvasForEdge(mapCanvas, mapEl)),
@@ -6162,7 +6157,7 @@ window.addEventListener('load', resetInitialScrollPositions);
               { allowTranslation: false }
             );
         logEdgeExportDebug("pipeline.mode", {
-          mode: isEdge ? "edge-tile-plus-pane" : "full"
+          mode: isEdge ? "edge-zoom-and-tile" : "full"
         });
         showExportCorrectionDebugMessage(debugInfo);
         mapCanvas = adjustedMapCanvas;
@@ -6487,7 +6482,7 @@ window.addEventListener('load', resetInitialScrollPositions);
               { allowTranslation: false }
             );
         logEdgeExportDebug("pipeline.mode", {
-          mode: isEdge ? "edge-direct-canvas-tile-plus-pane" : "direct-canvas"
+          mode: isEdge ? "edge-direct-canvas-zoom-and-tile" : "direct-canvas"
         });
         showExportCorrectionDebugMessage(debugInfo);
 
@@ -6900,7 +6895,6 @@ function exportSVG() {
       const adjustedMapCanvas = mapCanvas._exportIncludesOverlay
         ? mapCanvas
         : isEdge
-        // Edge: combine tile transform with map-pane drift correction.
         ? alignMapCanvasForEdgeDisplayedState(mapCanvas, mapEl)
         : alignMapCanvasToDisplayedTileTransform(
             alignMapCanvasForFractionalTileZoom(alignMapCanvasForEdge(mapCanvas, mapEl)),
@@ -6908,7 +6902,7 @@ function exportSVG() {
             { allowTranslation: false }
           );
       logEdgeExportDebug("pipeline.mode", {
-        mode: isEdge ? "edge-tile-plus-pane" : "full"
+        mode: isEdge ? "edge-zoom-and-tile" : "full"
       });
       showExportCorrectionDebugMessage(debugInfo);
       const canvasPixelWidth  = adjustedMapCanvas.width;
