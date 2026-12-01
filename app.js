@@ -1,5 +1,5 @@
 // --- Globals & Utilities ---
-const MAX_SIZE = 100 * 1024 * 1024; // 100 MB local file limit
+const MAX_SIZE = 500 * 1024 * 1024; // 500 MB local file limit
 const MAX_FEATURES = 1000000;// adjust to device expectations
 const MAX_VERTICES = 10000000; // total coordinate points across all features
 const MAX_CSV_COLUMNS = 500;
@@ -10,7 +10,7 @@ const REMOTE_IMPORT_TIMEOUT_MS = 300000; // 300s timeout for URL imports
 const SCALE_BAR_OFFSET_X_PX = 43;
 const SCALE_BAR_OFFSET_Y_PX = 7;
 const MAX_ZIP_ENTRIES = 50;
-const MAX_ZIP_UNCOMPRESSED_BYTES = 200 * 1024 * 1024; // 200 MB expanded cap
+const MAX_ZIP_UNCOMPRESSED_BYTES = MAX_SIZE; // expanded ZIP cap matches local file limit
 const MAX_ZIP_EXPANSION_RATIO = 100; // expanded/compressed ratio
 const ALLOWED_SHAPEFILE_ZIP_EXTENSIONS = new Set([
   ".shp",
@@ -43,7 +43,18 @@ const EXPORT_CAPTURE_MAX_WIDTH_PX = 4096;
 const EXPORT_CAPTURE_MIN_HEIGHT_PX = 480;
 const EXPORT_CAPTURE_MAX_HEIGHT_PX = 4096;
 const OVERLAY_POLYGON_FILL_OPACITY = 0.35;
-const OVERLAY_POINT_FILL_OPACITY = 1;
+const OVERLAY_POINT_FILL_OPACITY = 0.55;
+
+// Renders a legend swatch at the same opacity as the on-map fill so it matches what's drawn over the basemap.
+function hexToRgbaAlpha(hex, alpha) {
+  const match = /^#([0-9A-Fa-f]{6})$/.exec(String(hex || ""));
+  if (!match) return hex;
+  const num = parseInt(match[1], 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r},${g},${b},${alpha})`;
+}
 const EXPORT_CAPTURE_PRESETS = {
   "a4-balanced": {
     label: "A4 Balanced (fast)",
@@ -2620,10 +2631,16 @@ function resetAllMapUiPositions() {
   resetDraggableControlsToInitial();
 }
 
+let disclaimerDragInitInProgress = false;
+
 function initDisclaimerDrag() {
   const disc = document.getElementById('disclaimer');
   const mapEl = map && typeof map.getContainer === 'function' ? map.getContainer() : null;
   if (!disc || !mapEl || disc.dataset.dragInit === '1') return;
+  
+  // Prevent race condition: only allow one concurrent initialization
+  if (disclaimerDragInitInProgress) return;
+  disclaimerDragInitInProgress = true;
 
   const resolveDisclaimerWidthPx = () => {
     const mapRect = mapEl.getBoundingClientRect();
@@ -2639,6 +2656,7 @@ function initDisclaimerDrag() {
   };
 
   disc.dataset.dragInit = '1';
+  disclaimerDragInitInProgress = false;
   disc.setAttribute('contenteditable', 'false');
   disc.setAttribute('draggable', 'false');
   disc.style.pointerEvents = 'auto';
@@ -3037,7 +3055,9 @@ function updateLegend(layerName, vals, cols, isNumeric, geojson) {
         symbolStyle.color = color;
         symbolStyle["background-color"] = "transparent";
       } else {
-        symbolStyle["background-color"] = color;
+        const fillOpacity = symbolKind === 'point' ? OVERLAY_POINT_FILL_OPACITY : OVERLAY_POLYGON_FILL_OPACITY;
+        const swatchColor = /^#[0-9A-Fa-f]{6}$/.test(color) ? hexToRgbaAlpha(color, fillOpacity) : color;
+        symbolStyle["background-color"] = swatchColor;
         symbolStyle.color = "inherit";
       }
     } else {
@@ -3307,6 +3327,13 @@ function normalizeCsvCountryCode(value, family) {
   return code;
 }
 
+function getPropertyByNormalizedKey(properties, key) {
+  if (!properties || typeof properties !== "object") return "";
+  const target = normKey(key);
+  const actualKey = Object.keys(properties).find(candidate => normKey(candidate) === target);
+  return actualKey ? properties[actualKey] : "";
+}
+
 function isUnsafeCsvPropertyKey(key) {
   const normalized = String(key || "").trim().toLowerCase();
   return normalized === "__proto__" || normalized === "prototype" || normalized === "constructor";
@@ -3363,9 +3390,10 @@ async function buildCountryPolygonsFromCsv(csvGeojson, csvInfo) {
   }
   const boundaries = boundaryPayload.features.map(feature => {
     const properties = feature?.properties || {};
-    const iso3 = firstNonEmptyValue(properties, ["ISO3CD", "iso3cd"]);
+    const iso3 = getPropertyByNormalizedKey(properties, "ISO3CD");
+    const country = getPropertyByNormalizedKey(properties, "ROMNAM") || iso3;
     return {
-      country: firstNonEmptyValue(properties, ["ROMNAM", "romnam"]) || iso3,
+      country: sanitizePlainText(country),
       iso3: normalizeIsoJoinValue(iso3),
       geometry: feature?.geometry || null
     };
@@ -3421,7 +3449,8 @@ async function buildCountryPolygonsFromCsv(csvGeojson, csvInfo) {
     type: "FeatureCollection",
     features,
     __rmaCsvImport: {
-      unmatchedIsoValues: Array.from(unmatchedValues),
+      unmatchedRowCount: (csvInfo.unmatchedRowCount || 0) + (requestedIso3.length - matchedCodes.size),
+      unmatchedIsoValues: Array.from(unmatchedValues).filter(Boolean),
       valueKeys: csvInfo.valueKeys,
       preferredAttribute: csvInfo.preferredAttribute || ""
     }
@@ -3515,17 +3544,32 @@ function parseCsvToGeojson(csvText, sourceLabel = "CSV") {
   }
   const resolvedIsoFamily = isoKey ? "iso3" : "";
   const unmatchedIsoValues = new Set();
-
-  const features = rows.map((r, rowIdx) => {
+  
+  // Capture all ISO3 values that don't match the expected format
+  if (!hasCoordinates && isoKey) {
+    rows.forEach(row => {
+      const rawIso = row?.[isoKey] ?? "";
+      const value = normalizeIsoJoinValue(rawIso);
+      if (!/^[A-Z]{3}$/.test(value)) {
+        unmatchedIsoValues.add(String(rawIso).trim() || "(empty)");
+      }
+    });
+  }
+  
+  const validIsoRows = !hasCoordinates && isoKey
+    ? rows.filter(row => {
+        const value = normalizeIsoJoinValue(row?.[isoKey]);
+        return /^[A-Z]{3}$/.test(value);
+      })
+    : rows;
+  if (!hasCoordinates && isoKey && !validIsoRows.length) {
+    throw new Error("No CSV rows contained valid three-letter ISO3 country codes.");
+  }
+  const features = validIsoRows.map((r, rowIdx) => {
     if (!hasCoordinates && isoKey) {
       const rawIso = r?.[isoKey] ?? "";
       if (typeof rawIso === "string" && rawIso.length > MAX_CSV_CELL_LENGTH) {
         throw new Error(`CSV cell in column "${String(isoKey)}" is too long.`);
-      }
-      const iso = normalizeIsoJoinValue(rawIso);
-      if (!/^[A-Z]{3}$/.test(iso)) {
-        unmatchedIsoValues.add(String(rawIso).trim() || "(empty)");
-        return null;
       }
       return {
         type: "Feature",
@@ -3552,9 +3596,10 @@ function parseCsvToGeojson(csvText, sourceLabel = "CSV") {
     geojson.__rmaCsvImport = {
       isoKey,
       isoFamily: resolvedIsoFamily,
-      unmatchedIsoValues: Array.from(unmatchedIsoValues),
+      unmatchedIsoValues: Array.from(unmatchedIsoValues).filter(Boolean),
       valueKeys: keys.filter(key => key !== isoKey),
-      preferredAttribute: chooseCsvThematicKey(rows, keys, isoKey)
+      preferredAttribute: chooseCsvThematicKey(validIsoRows, keys, isoKey),
+      unmatchedRowCount: Math.max(0, rows.length - validIsoRows.length)
     };
   }
   return geojson;
@@ -3641,55 +3686,33 @@ function readFileAsArrayBuffer(file) {
 async function importFile(file) {
   const fileNameEl = document.getElementById("file-name");
   const ext = getDataExtension(file?.name || "");
-  const allowedExtensions = new Set([".zip", ".csv", ".geojson"]);
-  if (!allowedExtensions.has(ext)) {
-    throw new Error(`Unsupported file type: ${file?.name || "unknown file"}`);
-  }
-  if (file.size > MAX_SIZE) {
-    const maxMb = Math.round(MAX_SIZE / (1024 * 1024));
-    throw new Error(`File "${file.name}" too large (max ${maxMb} MB).`);
-  }
-
+  if (!(new Set([".zip", ".csv", ".geojson"])).has(ext)) throw new Error(`Unsupported file type: ${file?.name || "unknown file"}`);
+  if (file.size > MAX_SIZE) throw new Error(`File "${file.name}" too large (max ${Math.round(MAX_SIZE / (1024 * 1024))} MB).`);
   showLoading("Loading data from file...");
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   try {
     let geojson;
-    if (ext === ".zip") {
-      const bytes = await readFileAsArrayBuffer(file);
-      inspectZipSafety(bytes, file.size);
-      geojson = await shp(bytes);
-    } else {
-      const text = await readFileAsText(file);
-      geojson = parseImportedData(ext, text, ext === ".geojson" ? "application/json" : "text/csv");
-    }
-
+    if (ext === ".zip") { const bytes = await readFileAsArrayBuffer(file); inspectZipSafety(bytes, file.size); geojson = await shp(bytes); }
+    else { const text = await readFileAsText(file); geojson = parseImportedData(ext, text, ext === ".geojson" ? "application/json" : "text/csv"); }
     if (ext === ".csv" && geojson.__rmaCsvImport) {
-      const countryGeojson = await buildCountryPolygonsFromCsv(geojson, geojson.__rmaCsvImport);
-      if (!countryGeojson.features.length) {
-        const message = "No CSV ISO codes matched the global country boundaries.";
-        if (fileNameEl) fileNameEl.textContent = "Error: " + message;
-        showPopup(message, "error");
-        return { codes: countryGeojson.__rmaCsvImport.unmatchedIsoValues, matchedCount: 0 };
-      }
-      geojson = countryGeojson;
+      const csvMeta = geojson.__rmaCsvImport;
+      geojson = await buildCountryPolygonsFromCsv(geojson, csvMeta);
+      if (!geojson.features.length) throw new Error("No CSV ISO codes matched the global country boundaries.");
+      const finalMeta = geojson.__rmaCsvImport || csvMeta;
+      const unmatchedValues = Array.isArray(finalMeta.unmatchedIsoValues) ? finalMeta.unmatchedIsoValues : [];
+      if (Number(finalMeta.unmatchedRowCount || 0) > 0) showUnmatchedCodesModal(unmatchedValues, geojson.features.length);
+      else showPopup("Mapped valid ISO3 rows successfully.", "success");
     }
-
     const safeName = await addImportedLayer(geojson, file.name, "Imported file");
     if (fileNameEl) fileNameEl.textContent = safeName;
-    showPopup(`File "${safeName}" uploaded successfully`, "success");
-    if (geojson.__rmaCsvImport?.unmatchedIsoValues?.length) {
-      return { codes: geojson.__rmaCsvImport.unmatchedIsoValues, matchedCount: geojson.features.length };
-    }
-  } finally {
-    hideLoading();
-  }
+    if (ext !== ".csv") showPopup(`File "${safeName}" uploaded successfully`, "success");
+  } finally { hideLoading(); }
 }
 
 async function importUrl(rawUrl) {
   const fileNameEl = document.getElementById("file-name");
   const urlInput = document.getElementById("geojson-url");
   if (!rawUrl) throw new Error("Enter a valid URL");
-
   showLoading("Loading data from URL...");
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   try {
@@ -3697,39 +3720,25 @@ async function importUrl(rawUrl) {
     const fetched = await fetchWithLimits(parsed.href, true);
     const finalParsed = assertFinalImportUrlAllowed(fetched.finalUrl);
     const ext = resolveRemoteImportExtension(requestedExt, finalParsed?.pathname || fetched.finalUrl || "", fetched.contentType);
-    if (!ext) {
-      throw new Error("Could not determine URL import type. Use a .csv/.geojson URL or a correct JSON/CSV content type.");
-    }
-    const hasAllowedContentType = isAllowedRemoteContentType(ext, fetched.contentType);
-    const csvPayloadFallbackAllowed = ext === ".csv" && isLikelyCsvPayload(fetched.text || "");
-    if (!hasAllowedContentType && !csvPayloadFallbackAllowed) {
-      throw new Error(`Remote content type is not allowed for ${ext} import.`);
-    }
+    if (!ext) throw new Error("Could not determine URL import type. Use a .csv/.geojson URL or a correct JSON/CSV content type.");
+    if (!isAllowedRemoteContentType(ext, fetched.contentType) && !(ext === ".csv" && isLikelyCsvPayload(fetched.text || ""))) throw new Error(`Remote content type is not allowed for ${ext} import.`);
     const fallbackName = parsed.pathname.split("/").pop() || ("Layer_" + Date.now());
     let geojson = parseImportedData(ext, fetched.text || "", fetched.contentType || "");
     if (ext === ".csv" && geojson.__rmaCsvImport) {
-      const countryGeojson = await buildCountryPolygonsFromCsv(geojson, geojson.__rmaCsvImport);
-      if (!countryGeojson.features.length) {
-        const message = "No CSV ISO codes matched the global country boundaries.";
-        if (fileNameEl) fileNameEl.textContent = "Error: " + message;
-        showPopup(message, "error");
-        return { codes: countryGeojson.__rmaCsvImport.unmatchedIsoValues, matchedCount: 0 };
-      }
-      geojson = countryGeojson;
+      const csvMeta = geojson.__rmaCsvImport;
+      geojson = await buildCountryPolygonsFromCsv(geojson, csvMeta);
+      if (!geojson.features.length) throw new Error("No CSV ISO codes matched the global country boundaries.");
+      const finalMeta = geojson.__rmaCsvImport || csvMeta;
+      const unmatchedValues = Array.isArray(finalMeta.unmatchedIsoValues) ? finalMeta.unmatchedIsoValues : [];
+      if (Number(finalMeta.unmatchedRowCount || 0) > 0) showUnmatchedCodesModal(unmatchedValues, geojson.features.length);
+      else showPopup("Mapped valid ISO3 rows successfully.", "success");
     }
-
     const safeName = await addImportedLayer(geojson, fallbackName, "Imported URL data");
     if (urlInput) urlInput.value = "";
     if (fileNameEl) fileNameEl.textContent = safeName;
-    showPopup(`Layer "${safeName}" added successfully`, "success");
-    if (geojson.__rmaCsvImport?.unmatchedIsoValues?.length) {
-      return { codes: geojson.__rmaCsvImport.unmatchedIsoValues, matchedCount: geojson.features.length };
-    }
-  } finally {
-    hideLoading();
-  }
+    if (ext !== ".csv") showPopup(`Layer "${safeName}" added successfully`, "success");
+  } finally { hideLoading(); }
 }
-
 // --- File Upload Handler (secure) ---
 const fileUploadEl = document.getElementById("file-upload");
 if (fileUploadEl) {
@@ -4488,7 +4497,9 @@ function updateClassificationTableDefaultSymbol(label, color) {
       "background-color": "transparent"
     });
   } else {
-    setDynamicStyle(sym, { "background-color": /^#[0-9A-Fa-f]{6}$/.test(color) ? color : '#ccc' });
+    const fillOpacity = symbolKind === 'point' ? OVERLAY_POINT_FILL_OPACITY : OVERLAY_POLYGON_FILL_OPACITY;
+    const swatchColor = /^#[0-9A-Fa-f]{6}$/.test(color) ? hexToRgbaAlpha(color, fillOpacity) : '#ccc';
+    setDynamicStyle(sym, { "background-color": swatchColor });
   }
   tdSym.appendChild(sym);
 
@@ -4850,6 +4861,7 @@ function showPopup(msg, type = "error") {
   setTimeout(() => { setDynamicStyle(popup, { display: "none" }); }, 6000);
 }
 
+// --- Unmatched ISO3 codes modal (copyable list) ---
 function showUnmatchedCodesModal(codes, matchedCount) {
   const overlay = document.getElementById("unmatched-codes-overlay");
   const textarea = document.getElementById("unmatched-codes-textarea");
@@ -4858,58 +4870,21 @@ function showUnmatchedCodesModal(codes, matchedCount) {
   const copyButton = document.getElementById("unmatched-codes-copy");
   const closeButton = document.getElementById("unmatched-codes-close");
   const dismissButton = document.getElementById("unmatched-codes-dismiss");
-  if (!overlay || !textarea || !description || !status || !copyButton || !closeButton || !dismissButton) {
-    throw new Error("Unmatched ISO3 codes dialog is unavailable.");
-  }
-
+  if (!overlay || !textarea || !description || !status || !copyButton || !closeButton || !dismissButton) throw new Error("Unmatched ISO3 codes dialog is unavailable.");
+  const list = Array.isArray(codes) ? codes.filter(Boolean) : [];
   const previousFocus = document.activeElement;
-  textarea.value = codes.join("\n");
-  description.textContent = `Mapped ${matchedCount} country polygon(s). ${codes.length} distinct value(s) could not be matched. Correct or review the list below.`;
+  textarea.value = list.join("\n");
+  description.textContent = `Mapped ${Number(matchedCount) || 0} country polygon(s). ${list.length} distinct value(s) could not be matched.`;
   status.textContent = "";
+  overlay.hidden = false;
   overlay.classList.add("open");
   textarea.focus();
-
-  return new Promise(resolve => {
-    const close = () => {
-      overlay.classList.remove("open");
-      closeButton.removeEventListener("click", close);
-      dismissButton.removeEventListener("click", close);
-      copyButton.removeEventListener("click", copy);
-      overlay.removeEventListener("click", dismissOnBackdrop);
-      document.removeEventListener("keydown", dismissOnEscape);
-      if (previousFocus && typeof previousFocus.focus === "function") previousFocus.focus();
-      resolve();
-    };
-    const dismissOnBackdrop = event => {
-      if (event.target === overlay) close();
-    };
-    const dismissOnEscape = event => {
-      if (event.key === "Escape") close();
-    };
-    const copy = async () => {
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(textarea.value);
-        } else {
-          textarea.select();
-          if (!document.execCommand("copy")) throw new Error("Copy command failed.");
-        }
-        status.textContent = "Copied to clipboard.";
-      } catch (error) {
-        console.warn("Could not copy unmatched ISO3 values:", error);
-        status.textContent = "Could not copy automatically. Select and copy the list manually.";
-        textarea.focus();
-        textarea.select();
-      }
-    };
-    closeButton.addEventListener("click", close);
-    dismissButton.addEventListener("click", close);
-    copyButton.addEventListener("click", copy);
-    overlay.addEventListener("click", dismissOnBackdrop);
-    document.addEventListener("keydown", dismissOnEscape);
-  });
+  const close = () => { overlay.classList.remove("open"); overlay.hidden = true; closeButton.removeEventListener("click", close); dismissButton.removeEventListener("click", close); copyButton.removeEventListener("click", copy); overlay.removeEventListener("click", dismissOnBackdrop); document.removeEventListener("keydown", dismissOnEscape); if (previousFocus?.focus) previousFocus.focus(); };
+  const dismissOnBackdrop = event => { if (event.target === overlay) close(); };
+  const dismissOnEscape = event => { if (event.key === "Escape") close(); };
+  const copy = async () => { try { if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(textarea.value); else { textarea.select(); if (!document.execCommand("copy")) throw new Error("Copy command failed."); } status.textContent = "Copied to clipboard."; } catch (error) { console.warn("Could not copy unmatched ISO3 values:", error); status.textContent = "Could not copy automatically. Select and copy the list manually."; textarea.focus(); textarea.select(); } };
+  closeButton.addEventListener("click", close); dismissButton.addEventListener("click", close); copyButton.addEventListener("click", copy); overlay.addEventListener("click", dismissOnBackdrop); document.addEventListener("keydown", dismissOnEscape);
 }
-
 // --- Sidebar toggle helpers (buttons cached) ---
 const btnClassTable = document.getElementById('btnToggleClassTable');
 function toggleClassTable() {
@@ -5389,7 +5364,7 @@ window.addEventListener('load', resetInitialScrollPositions);
       ctx.font = font;
       lines = wrapCanvasText(ctx, content, maxWidth);
     } else {
-      const approxChars = Math.max(8, Math.floor(maxWidth / Math.max(5, Math.round(fontSize * 0.55))));
+      const approxChars = Math.max(8, Math.floor((maxWidth * 0.99) / Math.max(5, Math.round(fontSize * 0.55))));
       lines = [];
       let line = '';
       content.split(/\s+/).filter(Boolean).forEach((word) => {
@@ -5568,10 +5543,22 @@ window.addEventListener('load', resetInitialScrollPositions);
 
     const northW = Math.max(34, Math.min(56, Math.round(exportMapW * 0.05)));
     const northH = Math.max(44, Math.min(72, Math.round(northW * 1.35)));
-    const northPos = {
-      x: Math.max(0, exportMapW - northW - NORTH_ARROW_MARGIN_PX),
-      y: Math.min(NORTH_ARROW_MARGIN_PX, Math.max(0, exportMapH - northH))
-    };
+    const northArrowPosition = getElementExportNormalizedPosition(
+      northArrowEl,
+      mapEl,
+      (el, mapNode) => {
+        const pos = getTopRightPosition(el, mapNode, 12);
+        return { left: pos.left, top: pos.top + 30 };
+      }
+    );
+    const northPos = resolveExportPositionFromNorm(
+      northArrowPosition.normX,
+      northArrowPosition.normY,
+      northW,
+      northH,
+      exportMapW,
+      exportMapH
+    );
 
     const scaleFontSize = Math.max(10, Math.min(14, Math.round(exportMapW * 0.008) + 1));
     const scalePaddingX = Math.max(6, Math.round(scaleFontSize * 0.7));
@@ -5580,35 +5567,68 @@ window.addEventListener('load', resetInitialScrollPositions);
     const scaleMeasuredW = measureExportTextWidth(scaleText || 'Scale 1: --', scaleFont);
     const scaleW = Math.max(90, Math.min(Math.round(exportMapW * 0.28), scaleMeasuredW + (scalePaddingX * 2)));
     const scaleH = Math.max(20, Math.round(scaleFontSize + (scalePaddingY * 2) + 2));
-    const scalePos = {
-      x: Math.max(0, Math.round((exportMapW - scaleW) / 2) + SCALE_BAR_OFFSET_X_PX),
-      y: Math.max(0, exportMapH - SCALE_BAR_OFFSET_Y_PX - scaleH)
-    };
+    const scalePosition = getElementExportNormalizedPosition(
+      scaleEl,
+      mapEl,
+      (el, mapNode) => {
+        const pos = getBottomCenterPosition(el, mapNode, SCALE_BAR_OFFSET_Y_PX, SCALE_BAR_OFFSET_X_PX);
+        return { left: pos.left, top: pos.top };
+      }
+    );
+    const scalePos = resolveExportPositionFromNorm(
+      scalePosition.normX,
+      scalePosition.normY,
+      scaleW,
+      scaleH,
+      exportMapW,
+      exportMapH
+    );
 
     let disclaimer = null;
     if (disclaimerText) {
       const discFontSize = Math.max(11, Math.min(15, Math.round(exportMapW * 0.0085) + 1));
       const discPadding = Math.max(6, Math.round(discFontSize * 0.55));
-      const discMaxWidth = Math.max(160, Math.min(Math.round(exportMapW * 0.42), Math.round(exportMapW * 0.52)));
-      const discLayout = buildWrappedExportTextLayout(disclaimerText, {
+      const discMaxWidth = Math.max(250, Math.min(Math.round(exportMapW * 0.65), Math.round(exportMapW * 0.75)));
+      
+      let discLayout = buildWrappedExportTextLayout(disclaimerText, {
         fontSize: discFontSize,
         fontStyle: 'italic',
         fontFamily: 'Segoe UI, sans-serif',
-        maxWidth: Math.max(120, discMaxWidth - (discPadding * 2)),
+        maxWidth: Math.max(200, discMaxWidth - (discPadding * 2)),
         padding: discPadding,
         lineHeight: Math.round(discFontSize * 1.25),
-        maxLines: 5
+        maxLines: 6
       });
-      const discPos = {
-        x: Math.max(0, 12 + DISCLAIMER_LEFT_VISIBLE_INSET_PX),
-        y: Math.max(0, exportMapH - 30 - discLayout.height)
-      };
+      
+      // Ensure minimum 3 lines by reducing maxWidth if needed
+      if (discLayout.lines.length < 3) {
+        const targetWidth = Math.max(200, (discMaxWidth - (discPadding * 2)) * 0.6);
+        discLayout = buildWrappedExportTextLayout(disclaimerText, {
+          fontSize: discFontSize,
+          fontStyle: 'italic',
+          fontFamily: 'Segoe UI, sans-serif',
+          maxWidth: targetWidth,
+          padding: discPadding,
+          lineHeight: Math.round(discFontSize * 1.25),
+          maxLines: 6
+        });
+      }
+      
+      const disclaimerPosition = getDisclaimerExportNormalizedPosition(mapEl, disclaimerEl);
+      const discPos = resolveExportPositionFromNorm(
+        disclaimerPosition.normX,
+        disclaimerPosition.normY,
+        discLayout.width,
+        discLayout.height,
+        exportMapW,
+        exportMapH
+      );
       disclaimer = {
         text: disclaimerText,
         lines: discLayout.lines,
         x: discPos.x,
         y: discPos.y,
-        width: discLayout.width,
+        width: discLayout.width + 2,
         height: discLayout.height,
         padding: discLayout.padding,
         fontSize: discLayout.fontSize,
@@ -5798,6 +5818,7 @@ window.addEventListener('load', resetInitialScrollPositions);
     if (layout.disclaimer && layout.disclaimer.lines.length) {
       const discX = mapOffsetX + layout.disclaimer.x;
       const discY = mapOffsetY + layout.disclaimer.y;
+      
       const discBg = document.createElementNS(svgNS, 'rect');
       discBg.setAttribute('x', String(discX));
       discBg.setAttribute('y', String(discY));
@@ -6207,7 +6228,11 @@ window.addEventListener('load', resetInitialScrollPositions);
       styleEl.type = 'text/css';
       styleEl.textContent = `
         .export-title{font-size:20px !important;font-weight:600;margin:0 0 8px 0;line-height:1;text-align:center !important;display:block !important;width:100% !important}
+
+        .export-map-wrapper .export-disclaimer-clone{font-size:10px !important;background:rgba(255,255,255,0.95) !important;padding:6px !important;word-break:break-word !important;display:inline-block !important;text-align:left !important;max-height:calc(1.25em * 6) !important;overflow:hidden !important;white-space:normal !important;line-height:1.25 !important}
+
         .export-map-wrapper .export-disclaimer-clone{background:rgba(255,255,255,0.95) !important;padding:6px !important;word-break:break-word !important;display:inline-block !important;width:auto !important;text-align:left !important;max-height:calc(1.25em * 6) !important;overflow:hidden !important;white-space:normal !important;line-height:1.25 !important}
+
         .export-map-wrapper .export-north-arrow-clone{display:flex !important;align-items:center !important;justify-content:center !important;flex-direction:column !important}
         .export-map-wrapper .export-north-arrow-clone .north-arrow-symbol{display:block !important;width:100% !important;text-align:center !important;padding-top:0 !important;line-height:1 !important}
         .export-img{width:100%;height:auto;display:block}
@@ -6556,6 +6581,10 @@ window.addEventListener('load', resetInitialScrollPositions);
         octx.fillText(titleText, Math.round(outW / 2), Math.round(titleH / 2));
 
         octx.drawImage(normalizedMapCanvas, 0, titleH);
+
+        // Anchor overlays to the actual (possibly letterboxed) map content rect, not the full normalized slot.
+
+
         drawFixedExportOverlaysToCanvas(octx, mapFit.x, titleH + mapFit.y, mapFit.width, mapFit.height);
 
         if (legendBlocks.length) {
@@ -7122,103 +7151,53 @@ function exportSVG() {
       // disclaimer rendered as pure SVG to avoid foreignObject inconsistencies
       const safeDisclaimer = safeText(disclaimerEl);
       if (safeDisclaimer) {
-        const discRect = disclaimerEl ? disclaimerEl.getBoundingClientRect() : null;
         const mapRect = mapEl ? mapEl.getBoundingClientRect() : null;
-        const discX = mapFit.x + Math.min(
-          Math.max(0, mapFit.width - 120),
-          Math.max(marginPx, Math.round((Math.max(6, Math.round(8 * rawScaleX)) + rasterShiftX) * mapScaleX))
-        );
-        const desiredWidth = discRect ? Math.round(discRect.width * rawScaleX * 1.18) : Math.round(230 * uiScale);
-        let discWidth = Math.max(
-          Math.round(120 * uiScale),
-          Math.min(desiredWidth, Math.max(120, mapFit.x + mapFit.width - discX - marginPx))
-        );
         const fontSizeDisc = Math.max(9, Math.round(11 * uiScale));
-        const lineHeightDisc = Math.round(fontSizeDisc * 1.25);
         const padding = Math.max(4, Math.round(5 * uiScale));
-        const maxLines = 5;
-        const avgCharWidth = Math.max(5, Math.round(fontSizeDisc * 0.5));
-        const maxCharsPerLine = Math.max(16, Math.floor((discWidth - (padding * 2)) / avgCharWidth));
-
-        const words = safeDisclaimer.split(/\s+/).filter(Boolean);
-        const lines = [];
-        let line = "";
-        for (let i = 0; i < words.length; i++) {
-          const candidate = line ? (line + " " + words[i]) : words[i];
-          if (candidate.length > maxCharsPerLine && line) {
-            lines.push(line);
-            line = words[i];
-            if (lines.length >= maxLines) break;
-          } else {
-            line = candidate;
-          }
-        }
-        if (lines.length < maxLines && line) lines.push(line);
-        const truncated = lines.length >= maxLines && words.join(" ").length > lines.join(" ").length;
-        if (truncated && lines.length) {
-          lines[lines.length - 1] = lines[lines.length - 1].replace(/[.,;:!? ]+$/, "") + "...";
-        }
-
-        // Tighten SVG disclaimer box width using measured rendered text width.
-        const mCanvas = document.createElement('canvas');
-        const mCtx = mCanvas.getContext('2d');
-        if (mCtx) mCtx.font = `${fontSizeDisc}px Segoe UI, sans-serif`;
-        const measuredTextWidth = lines.reduce((m, ln) => {
-          const w = mCtx ? Math.ceil(mCtx.measureText(ln).width) : Math.round(ln.length * avgCharWidth);
-          return Math.max(m, w);
-        }, 0);
-        const tightWidth = Math.max(Math.round(120 * uiScale), measuredTextWidth + (padding * 2));
-        discWidth = Math.min(discWidth, tightWidth);
-
-        const discHeight = (padding * 2) + (lines.length * lineHeightDisc);
-        let discY = discRect && mapRect
-          ? (() => {
-              const bottomCss = Math.max(0, mapRect.bottom - discRect.bottom);
-              const bottomPx = Math.max(marginPx, Math.round(bottomCss * rawScaleY * mapFit.height / sourceCanvasHeight));
-              return Math.max(
-                titleHeightPx + mapFit.y,
-                titleHeightPx + mapFit.y + mapFit.height - discHeight - bottomPx
-              );
-            })()
-          : (titleHeightPx + mapFit.y + mapFit.height - discHeight - marginPx);
-        const discYMin = titleHeightPx + mapFit.y + marginPx;
-        const discYMax = Math.max(discYMin, titleHeightPx + mapFit.y + mapFit.height - discHeight - marginPx);
-        discY = Math.max(discYMin, Math.min(discYMax, discY));
-
-        const discBg = document.createElementNS(svgNS, "rect");
-        discBg.setAttribute("x", String(discX));
-        discBg.setAttribute("y", String(discY));
-        discBg.setAttribute("width", String(discWidth));
-        discBg.setAttribute("height", String(discHeight));
-        discBg.setAttribute("fill", "#ffffff");
-        discBg.setAttribute("fill-opacity", "0.95");
-        svg.appendChild(discBg);
-
-        const discText = document.createElementNS(svgNS, "text");
-        discText.setAttribute("x", String(discX + padding));
-        discText.setAttribute("y", String(discY + padding + fontSizeDisc));
-        discText.setAttribute("font-size", String(fontSizeDisc));
-        discText.setAttribute("font-family", "Segoe UI, sans-serif");
-        discText.setAttribute("fill", "#000");
-        discText.setAttribute("text-anchor", "start");
-
-        lines.forEach((ln, idx) => {
-          const tspan = document.createElementNS(svgNS, "tspan");
-          tspan.setAttribute("x", String(discX + padding));
-          tspan.setAttribute("dy", idx === 0 ? "0" : String(lineHeightDisc));
-          const isLastLine = idx === lines.length - 1;
-          const shouldJustify = !isLastLine && !/\.\.\.$/.test(ln) && /\s/.test(ln);
-          if (shouldJustify) {
-            tspan.setAttribute("textLength", String(Math.max(1, discWidth - (padding * 2))));
-            tspan.setAttribute("lengthAdjust", "spacing");
-          }
-          tspan.textContent = ln;
-          discText.appendChild(tspan);
+        const discX = mapFit.x + Math.max(marginPx, Math.round((Math.max(6, Math.round(8 * rawScaleX)) + rasterShiftX) * mapScaleX));
+        const scaleRect = scaleBarEl?.getBoundingClientRect ? scaleBarEl.getBoundingClientRect() : null;
+        const scaleLeft = scaleRect && mapRect
+          ? mapFit.x + Math.round((((scaleRect.left - mapRect.left) * rawScaleX) - cropX - extraTrimX + rasterShiftX) * mapScaleX)
+          : mapFit.x + Math.round(mapFit.width * 0.42);
+        const availableDiscWidth = Math.max(200, Math.min(700, scaleLeft - discX - marginPx));
+        
+        // Ensure minimum 3 lines by reducing maxWidth if needed
+        let discLayout = buildWrappedExportTextLayout(safeDisclaimer, {
+          fontSize: fontSizeDisc,
+          fontStyle: "italic",
+          fontFamily: "Segoe UI, sans-serif",
+          maxWidth: Math.max(150, availableDiscWidth - (padding * 2)),
+          padding,
+          lineHeight: Math.round(fontSizeDisc * 1.25),
+          maxLines: 6
         });
-
+        
+        // If disclaimer has fewer than 3 lines, reduce maxWidth to force wrapping
+        if (discLayout.lines.length < 3) {
+          const targetWidth = Math.max(150, availableDiscWidth * 0.6);
+          discLayout = buildWrappedExportTextLayout(safeDisclaimer, {
+            fontSize: fontSizeDisc,
+            fontStyle: "italic",
+            fontFamily: "Segoe UI, sans-serif",
+            maxWidth: targetWidth - (padding * 2),
+            padding,
+            lineHeight: Math.round(fontSizeDisc * 1.25),
+            maxLines: 6
+          });
+        }
+        
+        const discWidth = Math.min(availableDiscWidth, discLayout.width + 2);
+        const lines = discLayout.lines;
+        const lineHeightDisc = discLayout.lineHeight;
+        const discHeight = discLayout.height;
+        const discY = Math.max(mapFit.y + marginPx, mapFit.y + mapFit.height - discHeight - marginPx);
+        const discBg = document.createElementNS(svgNS, "rect");
+        discBg.setAttribute("x", String(discX)); discBg.setAttribute("y", String(discY)); discBg.setAttribute("width", String(discWidth)); discBg.setAttribute("height", String(discHeight)); discBg.setAttribute("fill", "#ffffff"); discBg.setAttribute("fill-opacity", "0.95"); svg.appendChild(discBg);
+        const discText = document.createElementNS(svgNS, "text");
+        discText.setAttribute("x", String(discX + padding)); discText.setAttribute("y", String(discY + padding + fontSizeDisc)); discText.setAttribute("font-size", String(fontSizeDisc)); discText.setAttribute("font-family", "Segoe UI, sans-serif"); discText.setAttribute("fill", "#000");
+        lines.forEach((ln, idx) => { const tspan = document.createElementNS(svgNS, "tspan"); tspan.setAttribute("x", String(discX + padding)); tspan.setAttribute("dy", idx === 0 ? "0" : String(lineHeightDisc)); tspan.textContent = ln; discText.appendChild(tspan); });
         svg.appendChild(discText);
       }
-
       // north arrow (render from live control position)
       if (northArrowEl && mapEl) {
         const naRect = northArrowEl.getBoundingClientRect();

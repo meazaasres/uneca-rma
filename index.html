@@ -58,7 +58,7 @@
       href="vendor/leaflet.draw.css"
       >
       <!-- my local styles -->
-      <link rel="stylesheet" href="baseStyle.css?v=20261119-112">
+      <link rel="stylesheet" href="baseStyle.css?v=20261127-001">
       <link rel="stylesheet" href="beautifiedStyle.css?v=20260308-110">
       <link rel="stylesheet" href="dynamic.css?v=20260308-110">
 
@@ -125,12 +125,12 @@
       </h1>
       <!-- Right-aligned links -->
       <div class="ms-auto text-end">
-      <a href="user-manual.pdf"
-         download="User-Manual.pdf"
+      <a href="user-guide.pdf"
+         download="user-guide.pdf"
         target="_self"
          rel="noopener noreferrer"
          class="text-white fw-normal me-3">
-         User manual
+         User guide
       </a>
       <a href="sample_datasets.zip"
          download="sample datasets.zip"
@@ -271,7 +271,7 @@
       <div class="mt-2">
         <label for="export-capture-profile" class="form-label mb-1">Export profile:</label>
         <select id="export-capture-profile" class="form-select form-select-sm">
-          <option value="a4-balanced" selected>A4 Balanced (fast)</option>
+          <option value="a4-balanced" selected>A4</option>
         </select>
       </div>
     </div>
@@ -311,16 +311,19 @@
     </div>
   </div>
   <footer class="text-center py-2">
-    United Rapid mapping tool | Developed by ACS/ECA | United Nations standardized Basemap © 2026
+    United Nations Standardized Rapid Mapping Application | Powered by ECA © 2025
   </footer>
-  <div id="unmatched-codes-overlay" class="unmatched-modal-overlay">
-    <div class="unmatched-modal" role="dialog" aria-modal="true" aria-labelledby="unmatched-codes-title" aria-describedby="unmatched-codes-desc">
+
+  <!-- Unmatched ISO3 codes modal -->
+  <div id="unmatched-codes-overlay" class="unmatched-modal-overlay" hidden>
+    <div id="unmatched-codes-modal" class="unmatched-modal" role="dialog" aria-modal="true"
+      aria-labelledby="unmatched-codes-title" aria-describedby="unmatched-codes-desc">
       <div class="unmatched-modal-header">
         <h5 id="unmatched-codes-title" class="mb-0">Unmatched ISO3 codes</h5>
         <button type="button" id="unmatched-codes-close" class="btn-close" aria-label="Close"></button>
       </div>
-      <p id="unmatched-codes-desc"></p>
-      <textarea id="unmatched-codes-textarea" class="form-control unmatched-modal-textarea" aria-label="Unmatched ISO3 values" readonly></textarea>
+      <p id="unmatched-codes-desc" class="unmatched-modal-desc"></p>
+      <textarea id="unmatched-codes-textarea" class="unmatched-modal-textarea form-control" readonly></textarea>
       <p id="unmatched-codes-status" role="status" aria-live="polite"></p>
       <div class="unmatched-modal-actions">
         <button type="button" id="unmatched-codes-copy" class="btn btn-sm btn-primary">Copy to clipboard</button>

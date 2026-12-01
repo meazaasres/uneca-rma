@@ -311,6 +311,7 @@ footer {
 .popup-error { background: rgba(200,0,0,0.85); }
 .popup-success { background: rgba(0,128,0,0.85); }
 
+/* Unmatched ISO3 codes modal */
 .unmatched-modal-overlay {
   display: none;
   position: fixed;
@@ -320,7 +321,12 @@ footer {
   align-items: center;
   justify-content: center;
 }
-.unmatched-modal-overlay.open { display: flex; }
+.unmatched-modal-overlay[hidden] {
+  display: none !important;
+}
+.unmatched-modal-overlay.open {
+  display: flex;
+}
 .unmatched-modal {
   background: #fff;
   border-radius: 8px;
@@ -338,13 +344,22 @@ footer {
   align-items: center;
   justify-content: space-between;
 }
-.unmatched-modal-actions { justify-content: flex-end; gap: 8px; }
-.unmatched-modal p { margin: 0; }
+.unmatched-modal-desc {
+  font-size: 13px;
+  color: #444;
+  margin: 0;
+}
 .unmatched-modal-textarea {
+  flex: 1;
   min-height: 160px;
   resize: vertical;
   font-family: monospace;
   font-size: 13px;
+}
+.unmatched-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 /* Legend styling used when building legend DOM in JS */
