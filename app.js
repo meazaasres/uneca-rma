@@ -42,6 +42,8 @@ const EXPORT_CAPTURE_MIN_WIDTH_PX = 640;
 const EXPORT_CAPTURE_MAX_WIDTH_PX = 4096;
 const EXPORT_CAPTURE_MIN_HEIGHT_PX = 480;
 const EXPORT_CAPTURE_MAX_HEIGHT_PX = 4096;
+const EXPORT_MAP_INSET_X_PX = 70;
+const EXPORT_MAP_INSET_Y_PX = 50;
 const OVERLAY_POLYGON_FILL_OPACITY = 0.35;
 const OVERLAY_POINT_FILL_OPACITY = 0.55;
 
@@ -5449,6 +5451,26 @@ window.addEventListener('load', resetInitialScrollPositions);
       }
     }
 
+    const targetW = Math.max(1, Math.round(Number(options.targetWidth) || outCropW));
+    const targetH = Math.max(1, Math.round(Number(options.targetHeight) || outCropH));
+    const targetRatio = targetW / targetH;
+    const insetY = Math.min(EXPORT_MAP_INSET_Y_PX, EXPORT_MAP_INSET_X_PX / targetRatio);
+    const insetX = insetY * targetRatio;
+    const requestedInsetX = Math.round(baseCropW * insetX / targetW);
+    const requestedInsetY = Math.round(cropH * insetY / targetH);
+    const sourceInsetX = Math.min(
+      Math.floor((outCropW - 1) / 2),
+      Math.max(0, requestedInsetX - cropX)
+    );
+    const sourceInsetY = Math.min(
+      Math.floor((outCropH - 1) / 2),
+      Math.max(0, requestedInsetY - cropY)
+    );
+    cropX += sourceInsetX;
+    cropY += sourceInsetY;
+    outCropW -= sourceInsetX * 2;
+    outCropH -= sourceInsetY * 2;
+
     return {
       cssW,
       cssH,
@@ -6486,13 +6508,15 @@ window.addEventListener('load', resetInitialScrollPositions);
         });
         showExportCorrectionDebugMessage(debugInfo);
 
+        const capturePreset = getSelectedExportCapturePreset();
         const exportGeometry = computeExportMapGeometry(adjustedMapCanvas, mapEl, {
           // Use content-aware side trim to keep widescreen exports horizontally centered.
           allowBrowserCrop: !mapCanvas._exportIncludesOverlay,
-          targetAspectRatio: mapCanvas._exportIncludesOverlay ? undefined : (() => {
-            const p = getSelectedExportCapturePreset();
-            return p.width / Math.max(1, p.height);
-          })()
+          targetAspectRatio: mapCanvas._exportIncludesOverlay
+            ? undefined
+            : capturePreset.width / Math.max(1, capturePreset.height),
+          targetWidth: capturePreset.width,
+          targetHeight: capturePreset.height
         });
         const cropX = exportGeometry.cropX;
         const cropY = exportGeometry.cropY || 0;
@@ -6511,7 +6535,6 @@ window.addEventListener('load', resetInitialScrollPositions);
         cctx.drawImage(adjustedMapCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
         const recentered = recenterMapCanvasHorizontally(cropped, 0.12);
         const exportMapCanvas = recentered.canvas || cropped;
-        const capturePreset = getSelectedExportCapturePreset();
         const normalizedMapCanvas = document.createElement('canvas');
         normalizedMapCanvas.width = capturePreset.width;
         normalizedMapCanvas.height = capturePreset.height;
@@ -6543,19 +6566,20 @@ window.addEventListener('load', resetInitialScrollPositions);
         const titleText = (document.getElementById('map-title')?.textContent || 'Map Export').trim();
         const legendBlocks = getExportLegendBlocks();
 
-        const titleH = 36;
-        const legendHeaderH = 24;
-        const legendRowH = 20;
-        const legendBlockGap = 10;
-        const legendTopPad = 8;
-        const legendBottomPad = 8;
+        const outW = normalizedMapCanvas.width;
+        const titleFontSize = Math.max(16, Math.min(20, Math.round(outW * 0.0125)));
+        const titleH = titleText ? titleFontSize + Math.max(4, Math.round(titleFontSize * 0.3)) : 0;
+        const legendHeaderH = Math.max(20, Math.round(titleFontSize * 1.2));
+        const legendRowH = Math.max(16, titleFontSize);
+        const legendBlockGap = Math.max(6, Math.min(10, Math.round(outW * 0.005)));
+        const legendTopPad = Math.max(4, Math.min(8, Math.round(outW * 0.004)));
+        const legendBottomPad = legendTopPad;
         const legendH = legendBlocks.length
           ? (legendTopPad + legendBottomPad + legendBlocks.reduce((sum, block, idx) => {
               const blockH = legendHeaderH + (block.rows.length * legendRowH);
               return sum + blockH + (idx > 0 ? legendBlockGap : 0);
             }, 0))
           : 0;
-        const outW = normalizedMapCanvas.width;
         const outH = titleH + normalizedMapCanvas.height + legendH;
 
         const out = document.createElement('canvas');
@@ -6570,7 +6594,7 @@ window.addEventListener('load', resetInitialScrollPositions);
         octx.fillStyle = '#ffffff';
         octx.fillRect(0, 0, outW, outH);
         octx.fillStyle = '#222222';
-        octx.font = '600 20px Segoe UI, sans-serif';
+        octx.font = `600 ${titleFontSize}px Segoe UI, sans-serif`;
         octx.textAlign = 'center';
         octx.textBaseline = 'middle';
         octx.fillText(titleText, Math.round(outW / 2), Math.round(titleH / 2));
@@ -6908,14 +6932,15 @@ function exportSVG() {
       const canvasPixelWidth  = adjustedMapCanvas.width;
       const canvasPixelHeight = adjustedMapCanvas.height;
 
+      const capturePreset = getSelectedExportCapturePreset();
       const exportGeometry = computeExportMapGeometry(adjustedMapCanvas, mapEl, {
         // Use content-aware side trim to keep widescreen exports horizontally centered.
         allowBrowserCrop: !mapCanvas._exportIncludesOverlay,
-        targetAspectRatio: (() => {
-          if (mapCanvas._exportIncludesOverlay) return undefined;
-          const p = getSelectedExportCapturePreset();
-          return p.width / Math.max(1, p.height);
-        })()
+        targetAspectRatio: mapCanvas._exportIncludesOverlay
+          ? undefined
+          : capturePreset.width / Math.max(1, capturePreset.height),
+        targetWidth: capturePreset.width,
+        targetHeight: capturePreset.height
       });
       const rawScaleX = exportGeometry.rawScaleX;
       const rawScaleY = exportGeometry.rawScaleY;
@@ -6926,8 +6951,10 @@ function exportSVG() {
       if (isEdge) reportEdgeExportSpaceReduction("svg", exportGeometry.sideCropPx, exportGeometry.baseCropW, cropW);
 
       const titleFontPx = Math.max(18, Math.min(26, Math.round(cropW * 0.016)));
-      const titleHeightPx = titleEl ? Math.max(36, titleFontPx + Math.round(cropW * 0.02)) : 0;
+      const titleGapPx = Math.max(4, Math.min(10, Math.round(cropW * 0.004)));
+      const titleHeightPx = titleEl ? titleFontPx + titleGapPx : 0;
       const marginPx = Math.max(10, Math.min(18, Math.round(cropW * 0.008)));
+      const mapLegendGapPx = Math.max(4, Math.min(10, Math.round(cropW * 0.004)));
       const legendBlocks = getExportLegendBlocks();
       const legendHeaderFontPx = Math.max(14, Math.min(20, Math.round(cropW * 0.011)));
       const legendRowFontPx = Math.max(12, Math.min(16, Math.round(cropW * 0.009)));
@@ -6936,7 +6963,7 @@ function exportSVG() {
       const legendBlockGap = Math.max(8, Math.min(12, Math.round(cropW * 0.006)));
       const legendHeaderGap = Math.max(18, legendHeaderFontPx + 4);
       const legendHeightPx = legendBlocks.length
-        ? (marginPx + legendBlocks.reduce((sum, block, idx) => {
+        ? (mapLegendGapPx + legendBlocks.reduce((sum, block, idx) => {
             const blockH = legendHeaderGap + (block.rows.length * (legendBoxSize + legendRowGap));
             return sum + blockH + (idx > 0 ? legendBlockGap : 0);
           }, 0))
@@ -6958,7 +6985,6 @@ function exportSVG() {
       const rasterShiftX = Math.round(Number(recentered.shiftX) || 0);
       const extraTrimX = 0;
       const uiScale = 1;
-      const capturePreset = getSelectedExportCapturePreset();
       const normalizedMapW = Math.max(1, capturePreset.width | 0);
       const normalizedMapH = Math.max(1, capturePreset.height | 0);
       const normalizedMapCanvas = document.createElement('canvas');
@@ -7298,7 +7324,7 @@ function exportSVG() {
       if (legendEl && legendEl.children && legendEl.children.length) {
         reorderLegendBlocks();
         const legendGroup = document.createElementNS(svgNS, "g");
-        let yOff = titleHeightPx + usedCanvasHeight + marginPx;
+        let yOff = titleHeightPx + usedCanvasHeight + mapLegendGapPx;
         const symSize = Math.max(8, Math.round(12 * uiScale));
         const fontSize = Math.max(10, Math.round(12 * uiScale));
         const rowGap = Math.max(3, Math.round(5 * uiScale));
