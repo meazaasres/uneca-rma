@@ -5196,6 +5196,10 @@ window.addEventListener('load', resetInitialScrollPositions);
     return { x, y, width: drawW, height: drawH };
     }
 
+    function getExportMapSlotHeight(srcW, srcH, dstW, dstH) {
+    return computeContainRect(srcW, srcH, dstW, dstH).height;
+    }
+
     function renderCanvasToFixedA4Portrait(sourceCanvas) {
     const out = document.createElement('canvas');
     out.width = EXPORT_A4_WIDTH_PX;
@@ -6537,7 +6541,9 @@ window.addEventListener('load', resetInitialScrollPositions);
         const exportMapCanvas = recentered.canvas || cropped;
         const normalizedMapCanvas = document.createElement('canvas');
         normalizedMapCanvas.width = capturePreset.width;
-        normalizedMapCanvas.height = capturePreset.height;
+        normalizedMapCanvas.height = getExportMapSlotHeight(
+          exportMapCanvas.width, exportMapCanvas.height, capturePreset.width, capturePreset.height
+        );
         const nmctx = normalizedMapCanvas.getContext('2d');
         if (!nmctx) {
           if (typeof onError === "function") onError(new Error("Normalized canvas context unavailable"));
@@ -6986,7 +6992,9 @@ function exportSVG() {
       const extraTrimX = 0;
       const uiScale = 1;
       const normalizedMapW = Math.max(1, capturePreset.width | 0);
-      const normalizedMapH = Math.max(1, capturePreset.height | 0);
+      const normalizedMapH = getExportMapSlotHeight(
+        exportCanvas.width, exportCanvas.height, normalizedMapW, capturePreset.height
+      );
       const normalizedMapCanvas = document.createElement('canvas');
       normalizedMapCanvas.width = normalizedMapW;
       normalizedMapCanvas.height = normalizedMapH;
@@ -7009,8 +7017,8 @@ function exportSVG() {
 
       const sourceCanvasWidth = Math.max(1, exportCanvas.width);
       const sourceCanvasHeight = Math.max(1, exportCanvas.height);
-      const mapScaleX = normalizedMapW / sourceCanvasWidth;
-      const mapScaleY = normalizedMapH / sourceCanvasHeight;
+      const mapScaleX = mapFit.width / sourceCanvasWidth;
+      const mapScaleY = mapFit.height / sourceCanvasHeight;
       const usedCanvasWidth  = normalizedMapW;
       const usedCanvasHeight = normalizedMapH;
 
@@ -7072,8 +7080,8 @@ function exportSVG() {
         const containerPoint = map.layerPointToContainerPoint(layerPoint); // CSS px
         const xSrc = (containerPoint.x * rawScaleX) - cropX - extraTrimX + rasterShiftX;
         const ySrc = (containerPoint.y * rawScaleY) - cropY;
-        const x = (xSrc * mapScaleX) + alignedContentOffsetX;
-        const y = (ySrc * mapScaleY) + titleHeightPx;
+        const x = (xSrc * mapScaleX) + alignedContentOffsetX + mapFit.x;
+        const y = (ySrc * mapScaleY) + titleHeightPx + mapFit.y;
         return [x, y];
       }
 
@@ -7281,13 +7289,13 @@ function exportSVG() {
         const mapRect = mapEl.getBoundingClientRect();
         const sbW = Math.max(1, Math.round(sbRect.width * rawScaleX * mapScaleX));
         const sbH = Math.max(1, Math.round(sbRect.height * rawScaleY * mapScaleY));
-        let sbX = Math.max(0, Math.round((((sbRect.left - mapRect.left) * rawScaleX) - cropX - extraTrimX + rasterShiftX) * mapScaleX) + alignedContentOffsetX);
+        let sbX = Math.max(0, Math.round((((sbRect.left - mapRect.left) * rawScaleX) - cropX - extraTrimX + rasterShiftX) * mapScaleX) + alignedContentOffsetX + mapFit.x);
         let sbY = titleHeightPx + mapFit.y + Math.max(0, Math.round((((sbRect.top - mapRect.top) * rawScaleY) - cropY) * mapScaleY));
         sbY -= Math.max(2, Math.round(4 * uiScale));
         const sbTextRaw = scaleBarEl.querySelector('.exact-scale-label')?.textContent || "Scale 1: --";
         const sbText = String(sbTextRaw).slice(0, MAX_TEXT_LENGTH);
-        const sbXMin = alignedContentOffsetX;
-        const sbXMax = Math.max(sbXMin, alignedContentOffsetX + usedCanvasWidth - sbW - 2);
+        const sbXMin = alignedContentOffsetX + mapFit.x;
+        const sbXMax = Math.max(sbXMin, sbXMin + mapFit.width - sbW - 2);
         sbX = Math.max(sbXMin, Math.min(sbXMax, sbX));
         // Keep the bar inside the fitted map image, preserving its on-screen distance from the map bottom.
         const sbBottomGapPx = Math.max(
